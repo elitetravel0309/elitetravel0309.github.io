@@ -612,8 +612,11 @@ textarea{resize:vertical;line-height:1.5}
           <option value="following">跟进中</option>
           <option value="won">已成交</option>
           <option value="lost">已流失</option>
+          <option value="__overdue">⚠ 服务日已过·待归档</option>
         </select>
         <input type="text" id="inquirySearch" placeholder="搜索客人/线路/邮箱/来源..." oninput="renderInquiries()" style="width:200px">
+        <button class="btn ghost small" onclick="filterOverdueInquiries()" title="服务日已过但仍未归档的询盘">查看逾期</button>
+        <button class="btn ghost small" onclick="exportOverdueInquiriesCSV()" title="导出 CSV，逐条判 won/lost">导出逾期清单</button>
       </div>
       <div id="inquiryChannelStrip" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px"></div>
       <div class="kpi-row" id="inquiryKpis" style="margin-bottom:16px"></div>
@@ -7744,6 +7747,40 @@ function setInquiryChannelFilter(c){
   el.value = el.value===c ? '' : c;
   renderInquiries();
 }
+/* 服务日已过但仍挂在待跟进：「服务日」早于今天且状态未归档（won/lost 之外） */
+function isInquiryOverdue(i){
+  if(!i) return false;
+  if(!['new','quoted','following'].includes(String(i.status||'new'))) return false;
+  const d=String(i.serviceDate||i.date||'').slice(0,10);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  return d < todayStr();
+}
+function filterOverdueInquiries(){
+  if($('inquiryStatusFilter')) $('inquiryStatusFilter').value='__overdue';
+  if($('inquiryChannelFilter')) $('inquiryChannelFilter').value='';
+  if($('inquirySearch')) $('inquirySearch').value='';
+  renderInquiries();
+  showView('inquiries');
+  toast('已筛选：服务日已过、仍待归档的询盘');
+}
+function exportOverdueInquiriesCSV(){
+  const rows=(S.inquiries||[]).filter(isInquiryOverdue).sort((a,b)=>String(a.serviceDate||a.date||'').localeCompare(String(b.serviceDate||b.date||'')));
+  if(!rows.length){ toast('没有逾期未归档的询盘'); return; }
+  const clean=v=>String(v==null?'':v).replace(/,/g,'，').replace(/\r?\n/g,' ').replace(/\s+/g,' ').trim();
+  const stMap={new:'新询价',quoted:'已报价',following:'跟进中',won:'已成交',lost:'已流失'};
+  let csv='服务日,录入日,客人,渠道,联系方式,城市,线路,人数,状态,下次跟进,备注\n';
+  rows.forEach(i=>{
+    const ch=inquiryChannel(i); const cm=INQ_CHANNELS[ch];
+    csv+=[i.serviceDate||'', i.date||'', clean(i.guest), clean(cm?cm.label:ch), clean(i.contact||i.email), clean(i.city), clean(i.route), i.pax||'', stMap[i.status]||i.status||'', clean(i.followUp), clean(i.note)].join(',')+'\n';
+  });
+  const blob=new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='逾期未归档询盘-'+todayStr()+'.csv';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 2000);
+  toast('已导出 '+rows.length+' 条逾期询盘');
+}
 function renderInquiries(){
   normalizeInquiryChannels();
   renderInquiryChannelStrip();
@@ -7754,7 +7791,8 @@ function renderInquiries(){
   const channelFilter = $('inquiryChannelFilter') ? $('inquiryChannelFilter').value : '';
   const search = ($('inquirySearch') ? $('inquirySearch').value : '').toLowerCase();
   let inquiries = [...(S.inquiries||[])].sort((a,b)=>(b.date||'').localeCompare(a.date||''));
-  if(statusFilter) inquiries = inquiries.filter(i=>i.status===statusFilter);
+  if(statusFilter==='__overdue') inquiries = inquiries.filter(isInquiryOverdue);
+  else if(statusFilter) inquiries = inquiries.filter(i=>i.status===statusFilter);
   if(channelFilter) inquiries = inquiries.filter(i=>inquiryChannel(i)===channelFilter);
   if(search) inquiries = inquiries.filter(i=>[i.guest,i.route,i.city,i.contact,i.email,i.sourceRef,i.subject,i.note]
     .some(v=>String(v||'').toLowerCase().includes(search)));
@@ -7773,11 +7811,13 @@ function renderInquiries(){
       const k=inquiryGuestKey(i); if(!k) return m;
       (m[k]=m[k]||new Set()).add(inquiryChannel(i)); return m;
     },{})).filter(s=>s.size>1).length;
+    const overdue = (S.inquiries||[]).filter(isInquiryOverdue).length;
     kpiEl.innerHTML = `
       <div class="kpi-card"><div class="kpi-label">总询价（全渠道）</div><div class="kpi-value">${total}</div></div>
       <div class="kpi-card hl"><div class="kpi-label">已成交</div><div class="kpi-value">${won}</div></div>
       <div class="kpi-card"><div class="kpi-label">转化率</div><div class="kpi-value">${rate}%</div></div>
       <div class="kpi-card"><div class="kpi-label">待跟进</div><div class="kpi-value">${pending}</div></div>
+      ${overdue?`<div class="kpi-card warning" style="cursor:pointer" onclick="filterOverdueInquiries()" title="服务日已过但仍未归档，点击查看清单"><div class="kpi-label">逾期未归档</div><div class="kpi-value" style="color:var(--pending)">${overdue}</div><div class="kpi-sub">点击查看 · 逐条归档</div></div>`:''}
       <div class="kpi-card"><div class="kpi-label">接入渠道</div><div class="kpi-value">${chans}</div></div>
       <div class="kpi-card"><div class="kpi-label">跨渠道同客人</div><div class="kpi-value">${dupes}</div></div>`;
   }
